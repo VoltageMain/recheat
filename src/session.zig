@@ -6,6 +6,7 @@ const filter = @import("filter.zig");
 const target = @import("target.zig");
 const scanner = @import("scanner.zig");
 const addresslist = @import("addresslist.zig");
+const freezer = @import("freezer.zig");
 
 const line_max = 1024;
 
@@ -15,6 +16,7 @@ const State = struct {
     ty: value.Type = .u32,
     results: ?scanner.Results = null,
     list: addresslist.List,
+    freezer: ?freezer.Handle = null,
 };
 
 pub fn run(opts: cli.Options) !void {
@@ -42,7 +44,10 @@ pub fn run(opts: cli.Options) !void {
         var it = std.mem.tokenizeAny(u8, trimmed, " ");
         const cmd = it.next() orelse continue;
 
-        if (std.mem.eql(u8, cmd, "exit") or std.mem.eql(u8, cmd, "quit")) break;
+        if (std.mem.eql(u8, cmd, "exit") or std.mem.eql(u8, cmd, "quit")) {
+            if (st.freezer) |*f| f.stop();
+            break;
+        }
 
         if (std.mem.eql(u8, cmd, "help")) {
             printHelp();
@@ -190,6 +195,12 @@ fn cmdFreeze(st: *State, it: *std.mem.TokenIterator(u8, .any)) !void {
     const idx_s = it.next() orelse return out.writeErr("usage: freeze <index>\n");
     const idx = std.fmt.parseInt(usize, idx_s, 10) catch return out.writeErr("bad index\n");
     try st.list.freeze(&st.proc, idx);
+    if (st.freezer == null) {
+        st.freezer = freezer.start(&st.list, st.proc.pid) catch |err| {
+            out.eprint("freezer start failed: {s}\n", .{@errorName(err)});
+            return;
+        };
+    }
     out.print("frozen {d}\n", .{idx});
 }
 

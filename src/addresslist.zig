@@ -1,7 +1,18 @@
 const std = @import("std");
 const value = @import("value.zig");
 const target = @import("target.zig");
-const out = @import("out.zig");
+
+const SpinMutex = struct {
+    inner: std.atomic.Mutex = .unlocked,
+
+    fn lock(self: *SpinMutex) void {
+        while (!self.inner.tryLock()) std.atomic.spinLoopHint();
+    }
+
+    fn unlock(self: *SpinMutex) void {
+        self.inner.unlock();
+    }
+};
 
 pub const Entry = struct {
     addr: u64,
@@ -12,6 +23,7 @@ pub const Entry = struct {
 
 pub const List = struct {
     allocator: std.mem.Allocator,
+    mutex: SpinMutex = .{},
     items: std.ArrayList(Entry),
 
     pub fn init(allocator: std.mem.Allocator) List {
@@ -24,17 +36,40 @@ pub const List = struct {
     }
 
     pub fn add(self: *List, addr: u64, ty: value.Type) !void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         for (self.items.items) |e| {
             if (e.addr == addr and e.ty == ty) return;
         }
         try self.items.append(self.allocator, .{ .addr = addr, .ty = ty });
     }
 
-    pub fn count(self: List) usize {
+    pub fn entry(self: *List, idx: usize) ?Entry {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        if (idx >= self.items.items.len) return null;
+        return self.items.items[idx];
+    }
+
+    pub fn count(self: *List) usize {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         return self.items.items.len;
     }
 
+    pub fn setValue(self: *List, idx: usize, v: value.Value) !void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        if (idx >= self.items.items.len) return error.OutOfRange;
+        const e = &self.items.items[idx];
+        var buf: [8]u8 = undefined;
+        value.toBytes(v, &buf);
+        e.frozen_val = v;
+    }
+
     pub fn freeze(self: *List, proc: *target.Process, idx: usize) !void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         if (idx >= self.items.items.len) return error.OutOfRange;
         const e = &self.items.items[idx];
         var buf: [8]u8 = undefined;
@@ -45,11 +80,15 @@ pub const List = struct {
     }
 
     pub fn unfreeze(self: *List, idx: usize) !void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         if (idx >= self.items.items.len) return error.OutOfRange;
         self.items.items[idx].frozen = false;
     }
 
     pub fn tick(self: *List, proc: *target.Process) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         for (self.items.items) |e| {
             if (!e.frozen) continue;
             var buf: [8]u8 = undefined;
