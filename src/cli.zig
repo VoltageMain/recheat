@@ -5,6 +5,11 @@ pub const version = "0.1.0";
 
 pub const Mode = enum { tui, cli };
 
+pub const Scan = struct {
+    type: []const u8,
+    value: []const u8,
+};
+
 pub const Options = struct {
     mode: Mode = .tui,
     lang: ?[]const u8 = null,
@@ -13,13 +18,17 @@ pub const Options = struct {
     json: bool = false,
     help: bool = false,
     version: bool = false,
+    list: bool = false,
+    scan: ?Scan = null,
 };
 
 pub const ParseError = error{
     MissingPid,
     MissingName,
     MissingLang,
+    MissingScan,
     InvalidPid,
+    InvalidScan,
     UnknownArg,
 };
 
@@ -38,6 +47,9 @@ pub fn parse(args: []const [*:0]const u8) ParseError!Options {
             opts.mode = .tui;
         } else if (std.mem.eql(u8, arg, "--json")) {
             opts.json = true;
+        } else if (std.mem.eql(u8, arg, "--list")) {
+            opts.list = true;
+            opts.mode = .cli;
         } else if (std.mem.eql(u8, arg, "-p") or std.mem.eql(u8, arg, "--pid")) {
             i += 1;
             if (i >= args.len) return error.MissingPid;
@@ -50,8 +62,13 @@ pub fn parse(args: []const [*:0]const u8) ParseError!Options {
             i += 1;
             if (i >= args.len) return error.MissingLang;
             opts.lang = std.mem.span(args[i]);
-        } else if (std.mem.eql(u8, arg, "--lang=")) {
-            opts.lang = std.mem.span(args[i])["--lang=".len..];
+        } else if (std.mem.eql(u8, arg, "--scan")) {
+            i += 1;
+            if (i >= args.len) return error.MissingScan;
+            const spec = std.mem.span(args[i]);
+            const eq = std.mem.indexOfScalar(u8, spec, '=') orelse return error.InvalidScan;
+            opts.scan = .{ .type = spec[0..eq], .value = spec[eq + 1 ..] };
+            opts.mode = .cli;
         } else {
             return error.UnknownArg;
         }
