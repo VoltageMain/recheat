@@ -1,0 +1,11 @@
+zig-out/
+.zig-cache/
+zig-cache/
+*.o
+*.obj
+*.exe
+*.pdb
+.dSYM/
+.vscode/
+.idea/
+*.recheat.json
