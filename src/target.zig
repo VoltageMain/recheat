@@ -35,6 +35,16 @@ pub const Process = struct {
         return error.ReadFailed;
     }
 
+    pub fn write(self: *Process, addr: u64, buf: []const u8) !usize {
+        if (buf.len == 0) return 0;
+        if (self.mem_fd < 0) self.openMem();
+        if (self.mem_fd < 0) return error.WriteFailed;
+        const len = @min(buf.len, cmax);
+        const rc = linux.pwrite(self.mem_fd, buf.ptr, len, @intCast(addr));
+        if (linux.errno(rc) == .SUCCESS and rc > 0) return rc;
+        return error.WriteFailed;
+    }
+
     fn openMem(self: *Process) void {
         var path: [64]u8 = std.mem.zeroes([64]u8);
         const p = std.fmt.bufPrint(path[0..63], "/proc/{d}/mem", .{self.pid}) catch return;

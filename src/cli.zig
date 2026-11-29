@@ -20,6 +20,8 @@ pub const Options = struct {
     version: bool = false,
     list: bool = false,
     scan: ?Scan = null,
+    next: ?Scan = null,
+    write: ?Scan = null,
 };
 
 pub const ParseError = error{
@@ -27,8 +29,12 @@ pub const ParseError = error{
     MissingName,
     MissingLang,
     MissingScan,
+    MissingNext,
+    MissingWrite,
     InvalidPid,
     InvalidScan,
+    InvalidNext,
+    InvalidWrite,
     UnknownArg,
 };
 
@@ -65,13 +71,27 @@ pub fn parse(args: []const [*:0]const u8) ParseError!Options {
         } else if (std.mem.eql(u8, arg, "--scan")) {
             i += 1;
             if (i >= args.len) return error.MissingScan;
-            const spec = std.mem.span(args[i]);
-            const eq = std.mem.indexOfScalar(u8, spec, '=') orelse return error.InvalidScan;
-            opts.scan = .{ .type = spec[0..eq], .value = spec[eq + 1 ..] };
+            opts.scan = parseSpec(std.mem.span(args[i])) orelse return error.InvalidScan;
+            opts.mode = .cli;
+        } else if (std.mem.eql(u8, arg, "--next")) {
+            i += 1;
+            if (i >= args.len) return error.MissingNext;
+            opts.next = parseSpec(std.mem.span(args[i])) orelse return error.InvalidNext;
+            opts.mode = .cli;
+        } else if (std.mem.eql(u8, arg, "--write")) {
+            i += 1;
+            if (i >= args.len) return error.MissingWrite;
+            opts.write = parseSpec(std.mem.span(args[i])) orelse return error.InvalidWrite;
             opts.mode = .cli;
         } else {
             return error.UnknownArg;
         }
     }
     return opts;
+}
+
+fn parseSpec(spec: []const u8) ?Scan {
+    const eq = std.mem.indexOfScalar(u8, spec, '=') orelse return null;
+    if (eq == 0 or eq + 1 >= spec.len) return null;
+    return .{ .type = spec[0..eq], .value = spec[eq + 1 ..] };
 }
