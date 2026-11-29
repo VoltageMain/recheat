@@ -8,6 +8,7 @@ const value = @import("value.zig");
 const target = @import("target.zig");
 const scanner = @import("scanner.zig");
 const session = @import("session.zig");
+const ui = @import("ui.zig");
 
 pub fn main(init: std.process.Init.Minimal) !void {
     const args = init.args.vector;
@@ -29,11 +30,14 @@ pub fn main(init: std.process.Init.Minimal) !void {
         return;
     }
 
-    if (opts.mode == .cli and (opts.pid != null or opts.name != null)) {
+    if (opts.mode == .cli) {
+        if (opts.pid == null and opts.name == null) {
+            out.eprint("recheat: --cli needs -p PID or -n NAME\n", .{});
+            return;
+        }
         try session.run(opts);
-    } else if (opts.scan) |scan| {
-        out.eprint("recheat: --scan needs -p PID or -n NAME\n", .{});
-        _ = scan;
+    } else {
+        try ui.run(lang);
     }
 }
 
