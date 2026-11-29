@@ -37,6 +37,28 @@ pub fn firstScan(
     val_type: value.Type,
     needle: value.Value,
 ) !Results {
+    return scan(allocator, proc, val_type, .{ .exact = needle });
+}
+
+pub fn snapshotScan(
+    allocator: std.mem.Allocator,
+    proc: *target.Process,
+    val_type: value.Type,
+) !Results {
+    return scan(allocator, proc, val_type, .all);
+}
+
+const Mode = union(enum) {
+    all,
+    exact: value.Value,
+};
+
+fn scan(
+    allocator: std.mem.Allocator,
+    proc: *target.Process,
+    val_type: value.Type,
+    mode: Mode,
+) !Results {
     var map_list = try regions.List.load(allocator, proc.pid);
     defer map_list.deinit();
 
@@ -62,9 +84,17 @@ pub fn firstScan(
             while (off + size <= n) : (off += 1) {
                 if (results.count() >= max_results) return results;
                 const bytes = chunk[off .. off + size];
-                if (value.matches(val_type, bytes, needle)) {
-                    try results.addrs.append(allocator, addr + off);
-                    try results.prev.append(allocator, needle);
+                switch (mode) {
+                    .all => {
+                        try results.addrs.append(allocator, addr + off);
+                        try results.prev.append(allocator, value.fromBytes(val_type, bytes));
+                    },
+                    .exact => |needle| {
+                        if (value.matches(val_type, bytes, needle)) {
+                            try results.addrs.append(allocator, addr + off);
+                            try results.prev.append(allocator, value.fromBytes(val_type, bytes));
+                        }
+                    },
                 }
             }
             addr += n;

@@ -123,7 +123,10 @@ pub fn lessThan(a: Value, b: Value) bool {
 }
 
 pub fn equals(a: Value, b: Value) bool {
-    return a.asF64() == b.asF64();
+    if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
+    return switch (a) {
+        inline else => |x, tag| x == @field(b, @tagName(tag)),
+    };
 }
 
 pub fn matches(t: Type, bytes: []const u8, needle: Value) bool {
@@ -135,5 +138,15 @@ pub fn matches(t: Type, bytes: []const u8, needle: Value) bool {
         const scale = @max(@abs(a), @abs(b));
         return diff <= 1e-4 * @max(scale, 1.0);
     }
-    return got.asF64() == needle.asF64();
+    return switch (t) {
+        .u8 => got.u8 == needle.u8,
+        .i8 => got.i8 == needle.i8,
+        .u16 => got.u16 == needle.u16,
+        .i16 => got.i16 == needle.i16,
+        .u32 => got.u32 == needle.u32,
+        .i32 => got.i32 == needle.i32,
+        .u64 => got.u64 == needle.u64,
+        .i64 => got.i64 == needle.i64,
+        else => unreachable,
+    };
 }
