@@ -121,9 +121,9 @@ fn drawTop(s: *term.Screen, app: *App, width: u16) void {
     s.fg(.bright_white);
     s.bold(true);
     var row_buf: [128]u8 = undefined;
-    var line: []const u8 = "recheat 0.1.0";
+    var line: []const u8 = "recheat 0.2.0";
     if (app.proc) |p| {
-        line = std.fmt.bufPrint(&row_buf, "recheat 0.1.0   pid {d} {s}   type {s}", .{ p.pid, i18n.tr(app.lang, .pane_scan), app.ty.name() }) catch line;
+        line = std.fmt.bufPrint(&row_buf, "recheat 0.2.0   pid {d} {s}   type {s}", .{ p.pid, i18n.tr(app.lang, .pane_scan), app.ty.name() }) catch line;
     }
     s.at(0, 0, line);
     var i: u16 = @intCast(line.len);

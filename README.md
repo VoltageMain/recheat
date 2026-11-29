@@ -6,8 +6,8 @@ Work in progress. Expect a moving interface.
 
 ## Status
 
-`0.1.0`. First/next scan, read and write work in interactive CLI mode.
-Address list, freezing and the TUI are on the way.
+`0.2.0`. First/next/unknown scan, read, write, address list and background
+freezing work in both the TUI and the interactive CLI. Lua plugins come later.
 
 ## Features
 
@@ -16,7 +16,9 @@ Address list, freezing and the TUI are on the way.
 - Value types: `u8 i8 u16 i16 u32 i32 u64 i64 f32 f64`
 - First scan across writable regions, 1 MiB chunks
 - Next scan filters: eq ne gt lt ge le changed unchanged increased decreased
-- Interactive session with `scan`, `next`, `list`, `write`
+- Unknown scan: snapshot every value, then filter by change
+- Address list with background freezing
+- Interactive session with `scan`, `next`, `list`, `write`, `add`, `freeze`
 - TUI with English and Russian, or a headless CLI
 
 ## Build
@@ -100,7 +102,7 @@ pointers prefer static/native values or rescan frequently.
 - x86-64 Linux only
 - Reading `/proc/<pid>/mem` needs ptrace permission: same user with a
   relaxed `ptrace_scope`, or `CAP_SYS_PTRACE`
-- No unknown scan, address list, freeze or TUI panes yet
+- No pointer scan, Lua plugins or value search for structures yet
 
 ## License
 
