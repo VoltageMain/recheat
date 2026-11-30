@@ -37,11 +37,11 @@ pub const Handle = struct {
         self.ctx.stop.store(true, .release);
         self.thread.join();
         std.heap.page_allocator.destroy(self.ctx);
-        self.* = undefined;
+        std.heap.page_allocator.destroy(self);
     }
 };
 
-pub fn start(list: *addresslist.List, pid: i32) !Handle {
+pub fn start(list: *addresslist.List, pid: i32) !*Handle {
     const ctx = try std.heap.page_allocator.create(Freezer);
     errdefer std.heap.page_allocator.destroy(ctx);
     ctx.* = .{
@@ -50,5 +50,7 @@ pub fn start(list: *addresslist.List, pid: i32) !Handle {
         .stop = std.atomic.Value(bool).init(false),
     };
     const thread = try std.Thread.spawn(.{}, Freezer.loopArgs, .{ctx});
-    return .{ .ctx = ctx, .thread = thread };
+    const handle = try std.heap.page_allocator.create(Handle);
+    handle.* = .{ .ctx = ctx, .thread = thread };
+    return handle;
 }

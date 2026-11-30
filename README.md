@@ -6,16 +6,17 @@ Work in progress. Expect a moving interface.
 
 ## Status
 
-`0.2.0`. First/next/unknown scan, read, write, address list and background
-freezing work in both the TUI and the interactive CLI. Lua plugins come later.
+`0.3.0`. Cheat Engine-style value types, scans and an address list with
+background freezing, in both the TUI and the interactive CLI.
 
 ## Features
 
 - Read and write process memory through `/proc/<pid>/mem`
 - Attach by PID (`-p`) or by process name (`-n`)
-- Value types: `u8 i8 u16 i16 u32 i32 u64 i64 f32 f64`
+- Value types: byte word dword qword float double string (signed variants)
 - First scan across writable regions, 1 MiB chunks
-- Next scan filters: eq ne gt lt ge le changed unchanged increased decreased
+- Scans: exact, bigger, smaller, between, bigger/smaller or equal
+- Unknown scan with changed, unchanged, increased, decreased filters
 - Unknown scan: snapshot every value, then filter by change
 - Address list with background freezing
 - Interactive session with `scan`, `next`, `list`, `write`, `add`, `freeze`
@@ -65,10 +66,11 @@ Flags:
 With `--cli` and a target, recheat reads commands from stdin:
 
 ```
-type i32          set value type (u8..i64, f32, f64)
-scan 100          first scan for value
-next eq 50        next scan: eq ne gt lt ge le changed unchanged increased decreased
-next decreased    next scan without operand
+type dword        set value type (byte word dword qword float double string)
+scan 100          first scan for exact value
+unknown           snapshot values, then filter by change
+next bigger 50    next scan: exact not_equal bigger smaller between bigger_or_equal smaller_or_equal
+next increased    change-based filter (no value): changed unchanged increased decreased
 list              show results (first 64)
 write 0x404020 999   write value to address
 exit              quit

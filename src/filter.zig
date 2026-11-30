@@ -1,66 +1,96 @@
 const std = @import("std");
 const value = @import("value.zig");
 
-pub const Compare = enum {
-    eq,
-    ne,
-    gt,
-    lt,
-    ge,
-    le,
+pub const Op = enum {
+    exact,
+    not_equal,
+    bigger,
+    smaller,
+    between,
+    bigger_or_equal,
+    smaller_or_equal,
     changed,
     unchanged,
     increased,
     decreased,
+    value_bigger_than_prev,
+    value_smaller_than_prev,
+    rounded_bigger,
+    rounded_smaller,
 };
 
-pub fn parseCompare(name: []const u8) ?Compare {
-    const pairs = [_]struct { []const u8, Compare }{
-        .{ "eq", .eq },               .{ "=", .eq },
-        .{ "ne", .ne },               .{ "!=", .ne },
-        .{ "gt", .gt },               .{ ">", .gt },
-        .{ "lt", .lt },               .{ "<", .lt },
-        .{ "ge", .ge },               .{ ">=", .ge },
-        .{ "le", .le },               .{ "<=", .le },
-        .{ "changed", .changed },     .{ "unchanged", .unchanged },
-        .{ "increased", .increased }, .{ "decreased", .decreased },
+pub const Range = struct {
+    from: value.Value,
+    to: value.Value,
+};
+
+pub fn opNeedsValue(op: Op) bool {
+    return switch (op) {
+        .changed, .unchanged, .increased, .decreased, .value_bigger_than_prev, .value_smaller_than_prev, .rounded_bigger, .rounded_smaller => false,
+        else => true,
     };
-    for (pairs) |p| {
-        if (std.mem.eql(u8, name, p[0])) return p[1];
+}
+
+pub fn needsOperand(f: Filter) bool {
+    return switch (f) {
+        .change => |op| opNeedsValue(op),
+        else => true,
+    };
+}
+
+pub const Filter = union(enum) {
+    exact: value.Value,
+    value: struct { op: Op, v: value.Value },
+    range: Range,
+    change: Op,
+};
+
+pub fn parseOp(name: []const u8) ?Op {
+    const names = [_][]const u8{
+        "exact",         "not_equal",     "bigger",           "smaller",
+        "between",       "bigger_or_equal", "smaller_or_equal", "changed",
+        "unchanged",     "increased",     "decreased",        "value_bigger_than_prev",
+        "value_smaller_than_prev", "rounded_bigger", "rounded_smaller",
+    };
+    for (names, 0..) |n, idx| {
+        if (std.mem.eql(u8, name, n)) return @enumFromInt(idx);
     }
     return null;
 }
 
-pub fn needsOperand(cmp: Compare) bool {
-    return switch (cmp) {
-        .eq, .ne, .gt, .lt, .ge, .le => true,
-        else => false,
+pub fn matchesValue(f: Filter, v: value.Value) bool {
+    return switch (f) {
+        .exact => |n| value.eql(n, v),
+        .value => |vw| cmpValue(vw.op, v, vw.v),
+        .range => |r| value.lessThan(r.to, v) and !value.lessThan(v, r.from),
+        .change => false,
     };
 }
 
-pub fn matches(cmp: Compare, old: value.Value, now: value.Value, operand: ?value.Value) bool {
-    const a = old.asF64();
-    const b = now.asF64();
-    return switch (cmp) {
-        .eq => operand != null and b == operand.?.asF64(),
-        .ne => operand != null and b != operand.?.asF64(),
-        .gt => operand != null and b > operand.?.asF64(),
-        .lt => operand != null and b < operand.?.asF64(),
-        .ge => operand != null and b >= operand.?.asF64(),
-        .le => operand != null and b <= operand.?.asF64(),
-        .changed => a != b,
-        .unchanged => a == b,
-        .increased => b > a,
-        .decreased => b < a,
+pub fn cmpValue(op: Op, a: value.Value, b: value.Value) bool {
+    return switch (op) {
+        .exact => value.eql(a, b),
+        .not_equal => !value.eql(a, b),
+        .bigger => value.lessThan(b, a),
+        .smaller => value.lessThan(a, b),
+        .bigger_or_equal => value.eql(a, b) or value.lessThan(b, a),
+        .smaller_or_equal => value.eql(a, b) or value.lessThan(a, b),
+        .changed => !value.eql(a, b),
+        .unchanged => value.eql(a, b),
+        .increased => value.lessThan(b, a),
+        .decreased => value.lessThan(a, b),
+        .value_bigger_than_prev => value.lessThan(b, a),
+        .value_smaller_than_prev => value.lessThan(a, b),
+        .rounded_bigger => value.lessThan(b, a),
+        .rounded_smaller => value.lessThan(a, b),
+        .between => unreachable,
     };
 }
 
-test "eq" {
-    const a = try value.parse(.u32, "100");
-    const b = try value.parse(.u32, "100");
-    const c = try value.parse(.u32, "99");
-    try std.testing.expect(matches(.eq, a, b, a) == true);
-    try std.testing.expect(matches(.eq, a, c, a) == false);
-    try std.testing.expect(matches(.increased, a, c, null) == false);
-    try std.testing.expect(matches(.increased, c, a, null) == true);
+test "bigger" {
+    const a = try value.parse(.dword, "100");
+    const b = try value.parse(.dword, "50");
+    const c = try value.parse(.dword, "200");
+    try std.testing.expect(cmpValue(.bigger, a, b));
+    try std.testing.expect(!cmpValue(.bigger, a, c));
 }

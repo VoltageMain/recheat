@@ -7,39 +7,46 @@ const target = @import("target.zig");
 const scanner = @import("scanner.zig");
 const addresslist = @import("addresslist.zig");
 const processlist = @import("processlist.zig");
-const freezer = @import("freezer.zig");
 
-const Field = enum { type, value, cmp };
+const Field = enum { type, value, op, cmp };
+const View = enum { process, scan };
+
+const types = [_]value.Type{ value.Type.byte_, .word, .dword, .qword, .float, .double, .string };
+const type_names = [_][]const u8{ "byte", "word", "dword", "qword", "float", "double", "string" };
+const ops = [_]filter.Op{
+    .exact,         .bigger,         .smaller,  .between,
+    .bigger_or_equal, .smaller_or_equal,
+    .changed,  .unchanged,      .increased, .decreased,
+};
+const op_names = [_][]const u8{
+    "exact", "bigger", "smaller", "between", ">=",
+    "<=",    "changed", "unchanged", "increased", "decreased",
+};
 
 const App = struct {
     allocator: std.mem.Allocator,
     lang: i18n.Lang,
     terminal: term.Terminal,
     screen: term.Screen = .{},
-
     procs: std.ArrayList(processlist.Proc),
-    sel: usize = 0,
-    top: usize = 0,
-
-    mode: enum { select, work } = .select,
+    psel: usize = 0,
+    ptop: usize = 0,
+    view: View = .process,
     proc: ?target.Process = null,
-    ty: value.Type = .i32,
-
-    scan_value: [64]u8 = std.mem.zeroes([64]u8),
-    scan_value_len: usize = 0,
-    cmp_value: [64]u8 = std.mem.zeroes([64]u8),
-    cmp_value_len: usize = 0,
+    ty: value.Type = .dword,
     field: Field = .value,
-    cmp: filter.Compare = .eq,
-
+    value_buf: [64]u8 = @splat(0),
+    value_len: usize = 0,
+    cmp_buf: [64]u8 = @splat(0),
+    cmp_len: usize = 0,
+    op_index: usize = 0,
     results: ?scanner.Results = null,
-    results_scroll: usize = 0,
+    rscroll: usize = 0,
     list: addresslist.List,
-    list_scroll: usize = 0,
+    lscroll: usize = 0,
     tab: enum { results, list } = .results,
-
-    freezer: ?freezer.Handle = null,
-    status: [256]u8 = std.mem.zeroes([256]u8),
+    selected: usize = 0,
+    status: [256]u8 = @splat(0),
     status_len: usize = 0,
 };
 
@@ -60,15 +67,14 @@ pub fn run(lang: i18n.Lang) !void {
         .list = addresslist.List.init(allocator),
     };
     defer {
+        if (app.results) |*r| r.deinit();
+        app.list.deinit();
         for (app.procs.items) |p| allocator.free(p.comm);
         app.procs.deinit(allocator);
-        app.list.deinit();
-        if (app.results) |*r| r.deinit();
-        if (app.freezer) |*f| f.stop();
         if (app.proc) |*p| p.deinit();
     }
 
-    setStatusStr(&app, i18n.tr(lang, .hint_main));
+    setHint(&app);
 
     while (true) {
         draw(&app);
@@ -82,7 +88,9 @@ fn setStatus(app: *App, comptime fmt: []const u8, args: anytype) void {
     app.status_len = s.len;
 }
 
-fn setStatusStr(app: *App, text: []const u8) void {
+fn setHint(app: *App) void {
+    const key: i18n.Key = if (app.view == .process) .hint_main else .hint_scan;
+    const text = i18n.tr(app.lang, key);
     const n = @min(text.len, app.status.len);
     @memcpy(app.status[0..n], text[0..n]);
     app.status_len = n;
@@ -92,48 +100,24 @@ fn draw(app: *App) void {
     const size = app.terminal.updateSize();
     const s = &app.screen;
     s.clear();
-
-    const width: u16 = size.cols;
-    const height: u16 = size.rows;
-
     s.raw("\x1b[2J");
-
-    drawTop(s, app, width);
-
-    const body_top: u16 = 1;
-    const status_row = height -| 2;
-    const body_h = status_row - body_top;
-
-    if (app.mode == .select) {
-        drawProcesses(s, app, 0, body_top, width, body_h);
+    drawTop(s, app, size.cols);
+    const top: u16 = 1;
+    const status_row: u16 = if (size.rows >= 3) size.rows - 2 else 0;
+    const body_h: u16 = if (status_row > top) status_row - top else 0;
+    if (app.view == .process) {
+        drawProcesses(s, app, 0, top, size.cols, body_h);
     } else {
-        const left_w = width / 2;
-        drawScan(s, app, 0, body_top, left_w, body_h);
-        drawRight(s, app, left_w, body_top, width - left_w, body_h);
+        const lwgi = size.cols / 2;
+        drawScan(s, app, 0, top, lwgi, body_h);
+        drawRight(s, app, lwgi, top, size.cols - lwgi, body_h);
     }
-
-    drawStatus(s, app, status_row, width);
+    drawStatus(s, app, status_row, size.cols);
     s.flush();
 }
 
-fn drawTop(s: *term.Screen, app: *App, width: u16) void {
-    s.bg(.bg_selected);
-    s.fg(.bright_white);
-    s.bold(true);
-    var row_buf: [128]u8 = undefined;
-    var line: []const u8 = "recheat 0.2.0";
-    if (app.proc) |p| {
-        line = std.fmt.bufPrint(&row_buf, "recheat 0.2.0   pid {d} {s}   type {s}", .{ p.pid, i18n.tr(app.lang, .pane_scan), app.ty.name() }) catch line;
-    }
-    s.at(0, 0, line);
-    var i: u16 = @intCast(line.len);
-    while (i < width) : (i += 1) s.raw(" ");
-    s.reset();
-    s.bold(false);
-}
-
-fn paneTitle(s: *term.Screen, app: *App, row: u16, col: u16, w: u16, key: i18n.Key, extra: []const u8) void {
-    s.box(row, col, w, 2);
+fn paneTitle(s: *term.Screen, app: *App, row: u16, col: u16, w: u16, h: u16, key: i18n.Key, extra: []const u8) void {
+    s.box(row, col, w, h);
     s.bg(.bg_panel);
     s.fg(.bright_white);
     var buf: [96]u8 = undefined;
@@ -145,26 +129,49 @@ fn paneTitle(s: *term.Screen, app: *App, row: u16, col: u16, w: u16, key: i18n.K
     s.reset();
 }
 
+fn drawTop(s: *term.Screen, app: *App, width: u16) void {
+    s.bg(.bg_selected);
+    s.fg(.bright_white);
+    s.bold(true);
+    var row_buf: [160]u8 = undefined;
+    var line: []const u8 = "recheat 0.2.0";
+    if (app.proc) |p| {
+        line = std.fmt.bufPrint(&row_buf, "recheat 0.2.0   pid {d}   type {s}", .{ p.pid, type_names[typeIndex(app.ty)] }) catch line;
+    }
+    s.at(0, 0, line);
+    var i: u16 = @intCast(line.len);
+    while (i < width) : (i += 1) s.raw(" ");
+    s.reset();
+    s.bold(false);
+}
+
+fn typeIndex(ty: value.Type) usize {
+    for (types, 0..) |t, idx| {
+        if (t.kind == ty.kind and t.signed == ty.signed) return idx;
+    }
+    return 0;
+}
+
 fn drawProcesses(s: *term.Screen, app: *App, col: u16, row: u16, w: u16, h: u16) void {
-    paneTitle(s, app, row, col, w, .pane_processes, "");
+    paneTitle(s, app, row, col, w, h, .pane_processes, "");
     if (app.procs.items.len == 0) {
-        s.at(row + 1, col + 2, i18n.tr(app.lang, .no_process));
+        s.at(row + 2, col + 2, i18n.tr(app.lang, .no_process));
         return;
     }
-    const list_h: u16 = if (h >= 3) h - 2 else 0;
+    const list_h: u16 = if (h >= 3) h - 3 else 0;
     if (list_h == 0) return;
-    if (app.sel < app.top) app.top = app.sel;
-    if (app.sel >= app.top + list_h) app.top = app.sel - list_h + 1;
+    if (app.psel < app.ptop) app.ptop = app.psel;
+    if (app.psel >= app.ptop + list_h) app.ptop = app.psel - list_h + 1;
 
     var i: u16 = 0;
     while (i < list_h) : (i += 1) {
-        const idx = app.top + i;
+        const idx = app.ptop + i;
         if (idx >= app.procs.items.len) break;
         const p = app.procs.items[idx];
         var buf: [128]u8 = undefined;
         const line = std.fmt.bufPrint(&buf, "{d: >7}  {s}", .{ p.pid, p.comm }) catch p.comm;
-        const r = row + 1 + i;
-        if (idx == app.sel) {
+        const r = row + 2 + i;
+        if (idx == app.psel) {
             s.bg(.bg_selected);
             s.fg(.bright_white);
             s.at(r, col + 1, line);
@@ -177,32 +184,35 @@ fn drawProcesses(s: *term.Screen, app: *App, col: u16, row: u16, w: u16, h: u16)
     }
 }
 
-fn typeNames() []const []const u8 {
-    return &[_][]const u8{ "u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "f32", "f64" };
-}
-
 fn drawScan(s: *term.Screen, app: *App, col: u16, row: u16, w: u16, h: u16) void {
-    paneTitle(s, app, row, col, w, .pane_scan, "");
-    if (w < 4 or h < 4) return;
+    paneTitle(s, app, row, col, w, h, .pane_scan, "");
+    if (w < 4 or h < 6) return;
+    var buf: [160]u8 = undefined;
+    var line_row: u16 = row + 1;
 
-    var buf: [128]u8 = undefined;
-    const inner = col + 1;
-
-    const ty_line = std.fmt.bufPrint(&buf, "{s}: {s}", .{ i18n.tr(app.lang, .hdr_value_type), app.ty.name() }) catch "";
+    const ty_line = std.fmt.bufPrint(&buf, "Type:  {s}", .{type_names[typeIndex(app.ty)]}) catch "";
     s.bg(if (app.field == .type) .bg_selected else .bg_panel);
-    s.at(row + 1, inner, ty_line);
+    s.at(line_row, col + 1, ty_line);
     s.reset();
+    line_row += 1;
 
-    var vbuf: [96]u8 = undefined;
-    const v_line = std.fmt.bufPrint(&vbuf, "{s}: {s}", .{ i18n.tr(app.lang, .hdr_value), app.scan_value[0..app.scan_value_len] }) catch "";
+    var vbuf: [160]u8 = undefined;
+    const v_line = std.fmt.bufPrint(&vbuf, "Value: {s}", .{app.value_buf[0..app.value_len]}) catch "";
     s.bg(if (app.field == .value) .bg_selected else .bg_panel);
-    s.at(row + 2, inner, v_line);
+    s.at(line_row, col + 1, v_line);
     s.reset();
+    line_row += 1;
 
-    var cbuf: [96]u8 = undefined;
-    const c_line = std.fmt.bufPrint(&cbuf, "next: {s} {s}", .{ cmpName(app.cmp), app.cmp_value[0..app.cmp_value_len] }) catch "";
+    const o_line = std.fmt.bufPrint(&buf, "Next:  {s}", .{op_names[app.op_index]}) catch "";
+    s.bg(if (app.field == .op) .bg_selected else .bg_panel);
+    s.at(line_row, col + 1, o_line);
+    s.reset();
+    line_row += 1;
+
+    var cbuf: [160]u8 = undefined;
+    const c_line = std.fmt.bufPrint(&cbuf, "Arg:   {s}", .{app.cmp_buf[0..app.cmp_len]}) catch "";
     s.bg(if (app.field == .cmp) .bg_selected else .bg_panel);
-    s.at(row + 3, inner, c_line);
+    s.at(line_row, col + 1, c_line);
     s.reset();
 }
 
@@ -215,20 +225,20 @@ fn drawRight(s: *term.Screen, app: *App, col: u16, row: u16, w: u16, h: u16) voi
 }
 
 fn drawResults(s: *term.Screen, app: *App, col: u16, row: u16, w: u16, h: u16) void {
-    paneTitle(s, app, row, col, w, .tab_results, "");
-    if (h < 4 or w < 8) return;
-    if (app.results) |*r| {
-        var b: [64]u8 = undefined;
-        const count = std.fmt.bufPrint(&b, "{d} results   [Tab] switch", .{r.count()}) catch "";
+    paneTitle(s, app, row, col, w, h, .tab_results, "");
+    if (h < 5 or w < 10) return;
+    var b: [96]u8 = undefined;
+    if (app.results) |r| {
+        const head = std.fmt.bufPrint(&b, "{d} results   [Tab] switch", .{r.count()}) catch "";
         s.fg(.dim);
-        s.at(row + 1, col + 1, count);
+        s.at(row + 1, col + 1, head);
         s.reset();
 
-        const vis: u16 = h - 3;
-        const total = @min(r.count(), app.results_scroll + vis);
-        var i: usize = app.results_scroll;
+        const vis: u16 = h - 4;
+        const total = @min(r.count(), app.rscroll + vis);
+        var i: usize = app.rscroll;
         var line_row: u16 = row + 2;
-        while (i < total and i < r.addrs.items.len) : (i += 1) {
+        while (i < total) : (i += 1) {
             var ab: [24]u8 = undefined;
             const aline = std.fmt.bufPrint(&ab, "{x:0>16}", .{r.addrs.items[i]}) catch "";
             s.at(line_row, col + 1, aline);
@@ -242,35 +252,36 @@ fn drawResults(s: *term.Screen, app: *App, col: u16, row: u16, w: u16, h: u16) v
 }
 
 fn drawList(s: *term.Screen, app: *App, col: u16, row: u16, w: u16, h: u16) void {
-    paneTitle(s, app, row, col, w, .tab_list, "");
-    if (h < 4 or w < 8) return;
-
-    var b: [64]u8 = undefined;
-    const count = std.fmt.bufPrint(&b, "{d} entries   [Tab] switch", .{app.list.count()}) catch "";
+    paneTitle(s, app, row, col, w, h, .tab_list, "");
+    if (h < 5 or w < 10) return;
+    var b: [96]u8 = undefined;
+    const head = std.fmt.bufPrint(&b, "{d} entries   [Tab] switch", .{app.list.count()}) catch "";
     s.fg(.dim);
-    s.at(row + 1, col + 1, count);
+    s.at(row + 1, col + 1, head);
     s.reset();
 
-    const vis: u16 = h - 3;
-    const total = @min(app.list.count(), app.list_scroll + vis);
-    var i: usize = app.list_scroll;
+    const vis: u16 = if (h >= 5) h - 4 else 0;
+    const total_n = app.list.count();
+    const total = @min(total_n, app.lscroll + vis);
+    var i: usize = app.lscroll;
     var line_row: u16 = row + 2;
     while (i < total) : (i += 1) {
-        const e = app.list.entry(i) orelse break;
-        var cur_buf: [8]u8 = undefined;
-        const cur = app.proc.?.read(e.addr, cur_buf[0..e.ty.size()]) catch 0;
-        var vb: [32]u8 = undefined;
-        const vs: []const u8 = if (cur == e.ty.size())
-            (std.fmt.bufPrint(&vb, "{}", .{e.frozen_val}) catch "?")
-        else
-            "?";
-        var line_buf: [96]u8 = undefined;
-        const fz = if (e.frozen) " *" else "  ";
-        const line = std.fmt.bufPrint(&line_buf, "{d: >4}: 0x{x}  {s}{s}", .{ i, e.addr, vs, fz }) catch "";
+        const e = app.list.entry(i) orelse continue;
+        var vb: [40]u8 = undefined;
+        const vs: []const u8 = if (app.list.readValue(i, &app.proc.?)) |v| value.format(v, &vb) else "?";
+        const fz: []const u8 = if (e.frozen) " *" else "  ";
+        var lb: [128]u8 = undefined;
+        const line = std.fmt.bufPrint(&lb, "{d: >4} 0x{x} {s}{s}", .{ i, e.addr, vs, fz }) catch "";
+        if (i == app.selected) {
+            s.bg(.bg_selected);
+            s.fg(.bright_white);
+        }
         s.at(line_row, col + 1, line);
+        if (i == app.selected) s.reset();
         line_row += 1;
     }
 }
+
 
 fn drawStatus(s: *term.Screen, app: *App, row: u16, width: u16) void {
     s.bg(.bg_selected);
@@ -281,31 +292,16 @@ fn drawStatus(s: *term.Screen, app: *App, row: u16, width: u16) void {
     s.reset();
 }
 
-fn cmpName(cmp: filter.Compare) []const u8 {
-    return switch (cmp) {
-        .eq => "eq",
-        .ne => "ne",
-        .gt => "gt",
-        .lt => "lt",
-        .ge => "ge",
-        .le => "le",
-        .changed => "changed",
-        .unchanged => "unchanged",
-        .increased => "increased",
-        .decreased => "decreased",
-    };
-}
-
 fn handle(app: *App, key: term.Key) bool {
     switch (key) {
         .char => |c| return handleChar(app, c),
         .ctrl => |c| return !(c == 3 or c == 4),
-        .escape => return app.mode == .select,
-        .enter => handleEnter(app),
+        .escape => return app.view == .process,
+        .enter => _ = act(app),
         .up => move(app, -1),
         .down => move(app, 1),
-        .page_up => move(app, -10),
-        .page_down => move(app, 10),
+        .page_up => move(app, -12),
+        .page_down => move(app, 12),
         .tab => nextField(app),
         .backspace => backspace(app),
         else => {},
@@ -314,224 +310,156 @@ fn handle(app: *App, key: term.Key) bool {
 }
 
 fn handleChar(app: *App, c: u8) bool {
+    if (app.view == .process) {
+        switch (c) {
+            'q' => return false,
+            'j' => move(app, 1),
+            'k' => move(app, -1),
+            else => {},
+        }
+        return true;
+    }
     switch (c) {
-        'q' => {
-            switch (app.mode) {
-                .select => return false,
-                .work => {
-                    if (app.field == .value or app.field == .cmp) return true;
-                    return false;
-                },
-            }
-        },
-        'a' => addSelected(app),
+        'q' => return false,
+        'j' => move(app, 1),
+        'k' => move(app, -1),
+        'a' => addResults(app),
         'f' => freezeSelected(app),
+        'w' => setSelected(app),
         't' => toggleTab(app),
-        'v' => app.field = .value,
-        'c' => app.field = .cmp,
-        'x' => app.field = .type,
         else => typeChar(app, c),
     }
     return true;
 }
 
-fn handleEnter(app: *App) void {
-    if (app.mode == .select) {
-        if (app.procs.items.len == 0) return;
-        const p = app.procs.items[app.sel];
-        app.proc = target.Process.byPid(app.allocator, p.pid) catch |err| {
-            setStatus(app, "open failed: {s}", .{@errorName(err)});
-            return;
+fn act(app: *App) bool {
+    if (app.view == .process) {
+        if (app.procs.items.len == 0) return true;
+        const p = app.procs.items[app.psel];
+        app.proc = target.Process.byPid(app.allocator, p.pid) catch {
+            setStatus(app, "open failed", .{});
+            return true;
         };
-        app.mode = .work;
+        app.view = .scan;
         app.field = .value;
         setStatus(app, "attached {d}", .{p.pid});
-        return;
+        return true;
     }
     switch (app.field) {
         .type => {
-            const names = typeNames();
-            var idx: usize = 0;
-            for (names, 0..) |n, j| {
-                if (value.Type.parse(n).? == app.ty) idx = j;
-            }
-            idx = (idx + 1) % names.len;
-            app.ty = value.Type.parse(names[idx]).?;
+            var idx = typeIndex(app.ty);
+            idx = (idx + 1) % types.len;
+            app.ty = types[idx];
         },
-        .value => doFirstScan(app),
-        .cmp => doNextScan(app),
+        .op => {
+            if (app.op_index + 1 < ops.len) app.op_index += 1 else app.op_index = 0;
+        },
+        .value => {},
+        .cmp => {}
     }
+    return true;
 }
 
 fn move(app: *App, delta: isize) void {
-    if (app.mode == .select) {
+    if (app.view == .process) {
         const n: isize = @intCast(app.procs.items.len);
         if (n == 0) return;
-        var v: isize = @intCast(app.sel);
-        v += delta;
-        if (v < 0) v = 0;
-        if (v >= n) v = n - 1;
-        app.sel = @intCast(v);
+        var v: isize = @intCast(app.psel);
+        v = @max(0, @min(n - 1, v + delta));
+        app.psel = @intCast(v);
         return;
     }
-    const max: isize = switch (app.tab) {
-        .results => if (app.results) |r| @as(isize, @intCast(r.count())) - 1 else -1,
-        .list => @as(isize, @intCast(app.list.count())) - 1,
+    const total: isize = switch (app.tab) {
+        .results => if (app.results) |r| @as(isize, @intCast(r.count())) else 0,
+        .list => @as(isize, @intCast(app.list.count())),
     };
-    if (max < 0) return;
-    var v: isize = switch (app.tab) {
-        .results => @intCast(app.results_scroll),
-        .list => @intCast(app.list_scroll),
-    };
-    v += delta;
-    if (v < 0) v = 0;
-    if (v > max) v = max;
+    if (total == 0) return;
     switch (app.tab) {
-        .results => app.results_scroll = @intCast(v),
-        .list => app.list_scroll = @intCast(v),
+        .results => {
+            var v: isize = @intCast(app.rscroll);
+            v = @max(0, @min(total - 1, v + delta));
+            app.rscroll = @intCast(v);
+        },
+        .list => {
+            var v: isize = @intCast(app.selected);
+            v = @max(0, @min(total - 1, v + delta));
+            app.selected = @intCast(v);
+        },
     }
 }
 
 fn nextField(app: *App) void {
-    if (app.mode == .select) {
-        app.field = .value;
-        return;
-    }
+    if (app.view == .process) return;
     app.field = switch (app.field) {
         .type => .value,
-        .value => .cmp,
+        .value => .op,
+        .op => .cmp,
         .cmp => .type,
     };
 }
 
 fn toggleTab(app: *App) void {
-    if (app.mode != .work) return;
+    if (app.view != .scan) return;
     app.tab = switch (app.tab) {
         .results => .list,
         .list => .results,
     };
 }
 
-fn typeChar(app: *App, c: u8) void {
-    if (app.mode == .select) return;
-    switch (app.field) {
-        .type => {},
-        .value => {
-            if (app.scan_value_len < app.scan_value.len) {
-                app.scan_value[app.scan_value_len] = c;
-                app.scan_value_len += 1;
-            }
-        },
-        .cmp => {
-            if (app.cmp_value_len < app.cmp_value.len) {
-                app.cmp_value[app.cmp_value_len] = c;
-                app.cmp_value_len += 1;
-            }
-        },
-    }
-}
-
 fn backspace(app: *App) void {
-    if (app.mode != .work) return;
+    if (app.view != .scan) return;
     switch (app.field) {
-        .type => {},
-        .value => {
-            if (app.scan_value_len > 0) app.scan_value_len -= 1;
+        .type, .op => {},
+        .value => if (app.value_len > 0) {
+            app.value_len -= 1;
         },
-        .cmp => {
-            if (app.cmp_value_len > 0) app.cmp_value_len -= 1;
+        .cmp => if (app.cmp_len > 0) {
+            app.cmp_len -= 1;
         },
     }
 }
 
-fn doFirstScan(app: *App) void {
-    if (app.proc == null) return;
-    const text = app.scan_value[0..app.scan_value_len];
-    const needle = value.parse(app.ty, text) catch {
-        setStatus(app, "bad value '{s}'", .{text});
-        return;
-    };
-    if (app.results) |*r| r.deinit();
-    app.results = null;
-    app.results_scroll = 0;
-    if (app.proc) |*p| {
-        app.results = scanner.firstScan(app.allocator, p, app.ty, needle) catch |err| {
-            setStatus(app, "scan failed: {s}", .{@errorName(err)});
-            return;
-        };
+fn typeChar(app: *App, c: u8) void {
+    if (app.view != .scan) return;
+    switch (app.field) {
+        .type, .op => {},
+        .value => if (app.value_len < app.value_buf.len) {
+            app.value_buf[app.value_len] = c;
+            app.value_len += 1;
+        },
+        .cmp => if (app.cmp_len < app.cmp_buf.len) {
+            app.cmp_buf[app.cmp_len] = c;
+            app.cmp_len += 1;
+        },
     }
-    setStatus(app, "first scan: {d} results", .{app.results.?.count()});
 }
 
-fn doNextScan(app: *App) void {
-    if (app.results == null) {
-        setStatus(app, "run first scan", .{});
-        return;
-    }
-    const text = app.cmp_value[0..app.cmp_value_len];
-    const operand: ?value.Value = if (filter.needsOperand(app.cmp))
-        (value.parse(app.ty, text) catch {
-            setStatus(app, "bad value '{s}'", .{text});
-            return;
-        })
-    else
-        null;
-    if (app.proc == null) return;
-    const new_results = scanner.nextScan(app.allocator, &app.proc.?, app.ty, &app.results.?, app.cmp, operand) catch |err| {
-        setStatus(app, "next scan failed: {s}", .{@errorName(err)});
-        return;
-    };
-    app.results.?.deinit();
-    app.results = new_results;
-    setStatus(app, "next scan: {d} results", .{app.results.?.count()});
-}
-
-fn setStatusFmt(app: *App, comptime fmt: []const u8, args: anytype) void {
-    setStatus(app, fmt, args);
-}
-
-fn addSelected(app: *App) void {
-    if (app.mode != .work) return;
-    if (app.results) |*r| {
+fn addResults(app: *App) void {
+    if (app.results) |r| {
         const lim = @min(r.count(), 4096);
-        for (r.addrs.items[0..lim]) |addr| {
-            app.list.add(addr, app.ty) catch continue;
-        }
-        setStatus(app, "added {d} to list ({d} total)", .{ lim, app.list.count() });
+        for (r.addrs.items[0..lim]) |addr| app.list.add(addr, r.val_type) catch continue;
+        setStatus(app, "added {d} addresses ({d} total)", .{ lim, app.list.count() });
+        app.tab = .list;
     } else {
-        setStatus(app, "no results to add", .{});
+        setStatus(app, "no results", .{});
     }
 }
 
 fn freezeSelected(app: *App) void {
-    if (app.mode != .work) return;
-    if (app.tab != .list) {
-        setStatus(app, "switch to list [Tab] to freeze", .{});
-        return;
-    }
-    if (app.list.count() == 0) {
-        setStatus(app, "list is empty", .{});
-        return;
-    }
-    const idx = app.list_scroll;
+    if (app.view != .scan or app.tab != .list) return;
+    if (app.list.count() == 0) return;
     if (app.proc == null) return;
-    app.list.freeze(&app.proc.?, idx) catch {
+    app.list.freeze(&app.proc.?, app.selected) catch {
         setStatus(app, "freeze failed", .{});
         return;
     };
-    if (app.freezer == null) {
-        app.freezer = freezer.start(&app.list, app.proc.?.pid) catch {
-            setStatus(app, "freezer start failed", .{});
-            return;
-        };
-    }
-    setStatus(app, "frozen entry {d}", .{idx});
+    app.list.ensureFreezer(app.proc.?.pid) catch {
+        setStatus(app, "freezer start failed", .{});
+        return;
+    };
+    setStatus(app, "frozen {d}", .{app.selected});
 }
 
-fn copyAddr(app: *App) void {
-    setStatus(app, "copy not implemented", .{});
-}
-
-fn saveSession(app: *App) void {
-    setStatus(app, "save not implemented", .{});
+fn setSelected(app: *App) void {
+    _ = app;
 }

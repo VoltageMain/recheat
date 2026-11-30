@@ -1,152 +1,220 @@
 const std = @import("std");
 
-pub const Type = enum {
-    u8,
-    i8,
-    u16,
-    i16,
-    u32,
-    i32,
-    u64,
-    i64,
-    f32,
-    f64,
+pub const Kind = enum {
+    byte,
+    word,
+    dword,
+    qword,
+    float,
+    double,
+    string,
+};
 
-    pub fn size(self: Type) usize {
-        return switch (self) {
-            .u8, .i8 => 1,
-            .u16, .i16 => 2,
-            .u32, .i32, .f32 => 4,
-            .u64, .i64, .f64 => 8,
-        };
-    }
+pub const Type = struct {
+    kind: Kind,
+    signed: bool = false,
 
-    pub fn name(self: Type) []const u8 {
-        return switch (self) {
-            .u8 => "u8",
-            .i8 => "i8",
-            .u16 => "u16",
-            .i16 => "i16",
-            .u32 => "u32",
-            .i32 => "i32",
-            .u64 => "u64",
-            .i64 => "i64",
-            .f32 => "f32",
-            .f64 => "f64",
-        };
-    }
+    pub const byte_: Type = .{ .kind = .byte };
+    pub const word: Type = .{ .kind = .word };
+    pub const dword: Type = .{ .kind = .dword };
+    pub const qword: Type = .{ .kind = .qword };
+    pub const float: Type = .{ .kind = .float };
+    pub const double: Type = .{ .kind = .double };
+    pub const string: Type = .{ .kind = .string };
 
-    pub fn parse(name_in: []const u8) ?Type {
-        const names = [_][]const u8{ "u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "f32", "f64" };
-        for (names, 0..) |n, idx| {
-            if (std.mem.eql(u8, name_in, n)) return @fromBackingInt(@intCast(idx));
-        }
+    pub fn fromName(name_in: []const u8) ?Type {
+        if (std.mem.eql(u8, name_in, "byte")) return .byte_;
+        if (std.mem.eql(u8, name_in, "word")) return .word;
+        if (std.mem.eql(u8, name_in, "dword")) return .dword;
+        if (std.mem.eql(u8, name_in, "qword")) return .qword;
+        if (std.mem.eql(u8, name_in, "float")) return .float;
+        if (std.mem.eql(u8, name_in, "double")) return .double;
+        if (std.mem.eql(u8, name_in, "string")) return .string;
         return null;
     }
 
     pub fn isFloat(self: Type) bool {
-        return self == .f32 or self == .f64;
+        return self.kind == .float or self.kind == .double;
+    }
+
+    pub fn isInt(self: Type) bool {
+        return switch (self.kind) {
+            .byte, .word, .dword, .qword => true,
+            else => false,
+        };
+    }
+
+    pub fn size(self: Type) usize {
+        return switch (self.kind) {
+            .byte => 1,
+            .word => 2,
+            .dword => 4,
+            .qword => 8,
+            .float => 4,
+            .double => 8,
+            .string => 0,
+        };
+    }
+
+    pub fn width(self: Type) u8 {
+        return switch (self.kind) {
+            .byte => 8,
+            .word => 16,
+            .dword, .float => 32,
+            .qword, .double => 64,
+            .string => 0,
+        };
     }
 };
 
-pub const Value = union(Type) {
-    u8: u8,
-    i8: i8,
-    u16: u16,
-    i16: i16,
-    u32: u32,
-    i32: i32,
-    u64: u64,
-    i64: i64,
-    f32: f32,
-    f64: f64,
+pub const Value = struct {
+    ty: Type,
+    bytes: [8]u8 = @splat(0),
+
+    pub fn toBytes(self: Value) []const u8 {
+        return self.bytes[0..self.ty.size()];
+    }
 
     pub fn asF64(self: Value) f64 {
-        return switch (self) {
-            inline else => |x| {
-                const T = @TypeOf(x);
-                if (T == f32) return @floatCast(x);
-                if (T == f64) return x;
-                return @floatFromInt(x);
-            },
+        return switch (self.ty.kind) {
+            .float => @as(f32, @bitCast(std.mem.readInt(u32, self.bytes[0..4], .little))),
+            .double => @bitCast(std.mem.readInt(u64, self.bytes[0..8], .little)),
+            else => if (self.ty.signed) @floatFromInt(self.asI64()) else @floatFromInt(self.asU64()),
+        };
+    }
+
+    pub fn asU64(self: Value) u64 {
+        return switch (self.ty.kind) {
+            .byte => self.bytes[0],
+            .word => std.mem.readInt(u16, self.bytes[0..2], .little),
+            .dword => std.mem.readInt(u32, self.bytes[0..4], .little),
+            .qword => std.mem.readInt(u64, self.bytes[0..8], .little),
+            else => 0,
+        };
+    }
+
+    pub fn asI64(self: Value) i64 {
+        return switch (self.ty.kind) {
+            .byte => @as(i8, @bitCast(self.bytes[0])),
+            .word => std.mem.readInt(i16, self.bytes[0..2], .little),
+            .dword => std.mem.readInt(i32, self.bytes[0..4], .little),
+            .qword => std.mem.readInt(i64, self.bytes[0..8], .little),
+            else => 0,
         };
     }
 };
 
 pub fn parse(t: Type, text: []const u8) !Value {
-    return switch (t) {
-        .u8 => .{ .u8 = try std.fmt.parseInt(u8, text, 10) },
-        .i8 => .{ .i8 = try std.fmt.parseInt(i8, text, 10) },
-        .u16 => .{ .u16 = try std.fmt.parseInt(u16, text, 10) },
-        .i16 => .{ .i16 = try std.fmt.parseInt(i16, text, 10) },
-        .u32 => .{ .u32 = try std.fmt.parseInt(u32, text, 10) },
-        .i32 => .{ .i32 = try std.fmt.parseInt(i32, text, 10) },
-        .u64 => .{ .u64 = try std.fmt.parseInt(u64, text, 10) },
-        .i64 => .{ .i64 = try std.fmt.parseInt(i64, text, 10) },
-        .f32 => .{ .f32 = try std.fmt.parseFloat(f32, text) },
-        .f64 => .{ .f64 = try std.fmt.parseFloat(f64, text) },
-    };
-}
-
-pub fn fromBytes(t: Type, bytes: []const u8) Value {
-    return switch (t) {
-        .u8 => .{ .u8 = bytes[0] },
-        .i8 => .{ .i8 = std.mem.readInt(i8, bytes[0..1], .little) },
-        .u16 => .{ .u16 = std.mem.readInt(u16, bytes[0..2], .little) },
-        .i16 => .{ .i16 = std.mem.readInt(i16, bytes[0..2], .little) },
-        .u32 => .{ .u32 = std.mem.readInt(u32, bytes[0..4], .little) },
-        .i32 => .{ .i32 = std.mem.readInt(i32, bytes[0..4], .little) },
-        .u64 => .{ .u64 = std.mem.readInt(u64, bytes[0..8], .little) },
-        .i64 => .{ .i64 = std.mem.readInt(i64, bytes[0..8], .little) },
-        .f32 => .{ .f32 = @bitCast(std.mem.readInt(u32, bytes[0..4], .little)) },
-        .f64 => .{ .f64 = @bitCast(std.mem.readInt(u64, bytes[0..8], .little)) },
-    };
-}
-
-pub fn toBytes(v: Value, buf: []u8) void {
-    switch (v) {
-        .u8 => |x| buf[0] = x,
-        .i8 => |x| buf[0] = @bitCast(x),
-        .u16 => |x| std.mem.writeInt(u16, buf[0..2], x, .little),
-        .i16 => |x| std.mem.writeInt(i16, buf[0..2], x, .little),
-        .u32 => |x| std.mem.writeInt(u32, buf[0..4], x, .little),
-        .i32 => |x| std.mem.writeInt(i32, buf[0..4], x, .little),
-        .u64 => |x| std.mem.writeInt(u64, buf[0..8], x, .little),
-        .i64 => |x| std.mem.writeInt(i64, buf[0..8], x, .little),
-        .f32 => |x| std.mem.writeInt(u32, buf[0..4], @bitCast(x), .little),
-        .f64 => |x| std.mem.writeInt(u64, buf[0..8], @bitCast(x), .little),
+    var v = Value{ .ty = t };
+    switch (t.kind) {
+        .byte => try parseInt(t.signed, 8, text, &v),
+        .word => try parseInt(t.signed, 16, text, &v),
+        .dword => try parseInt(t.signed, 32, text, &v),
+        .qword => try parseInt(t.signed, 64, text, &v),
+        .float => std.mem.writeInt(u32, v.bytes[0..4], @bitCast(try std.fmt.parseFloat(f32, text)), .little),
+        .double => std.mem.writeInt(u64, v.bytes[0..8], @bitCast(try std.fmt.parseFloat(f64, text)), .little),
+        .string => return error.StringNotNumeric,
     }
+    return v;
+}
+
+fn parseInt(signed: bool, bits: u16, text: []const u8, v: *Value) !void {
+    if (signed) {
+        const s = try std.fmt.parseInt(i64, text, 10);
+        writeSigned(bits, s, &v.bytes);
+    } else {
+        const u = try std.fmt.parseInt(u64, text, 10);
+        writeUnsigned(bits, u, &v.bytes);
+    }
+}
+
+fn writeUnsigned(bits: u16, x: u64, bytes: *[8]u8) void {
+    switch (bits) {
+        8 => bytes[0] = @truncate(x),
+        16 => std.mem.writeInt(u16, bytes[0..2], @truncate(x), .little),
+        32 => std.mem.writeInt(u32, bytes[0..4], @truncate(x), .little),
+        64 => std.mem.writeInt(u64, bytes[0..8], x, .little),
+        else => unreachable,
+    }
+}
+
+fn writeSigned(bits: u16, x: i64, bytes: *[8]u8) void {
+    switch (bits) {
+        8 => bytes[0] = @bitCast(@as(i8, @truncate(x))),
+        16 => std.mem.writeInt(i16, bytes[0..2], @truncate(x), .little),
+        32 => std.mem.writeInt(i32, bytes[0..4], @truncate(x), .little),
+        64 => std.mem.writeInt(i64, bytes[0..8], x, .little),
+        else => unreachable,
+    }
+}
+
+pub fn fromBytes(t: Type, src: []const u8) Value {
+    var v = Value{ .ty = t };
+    const n = t.size();
+    @memcpy(v.bytes[0..n], src[0..n]);
+    return v;
+}
+
+
+
+
+
+pub fn eql(a: Value, b: Value) bool {
+    const n = a.ty.size();
+    if (n == 0 or n != b.ty.size()) return false;
+    if (a.ty.isFloat()) return approxEq(a.asF64(), b.asF64());
+    if (a.ty.signed and b.ty.signed) return a.asI64() == b.asI64();
+    if (!a.ty.signed and !b.ty.signed) return a.asU64() == b.asU64();
+    return a.asF64() == b.asF64();
 }
 
 pub fn lessThan(a: Value, b: Value) bool {
-    return a.asF64() < b.asF64();
+    if (a.ty.isFloat() or b.ty.isFloat()) return a.asF64() < b.asF64();
+    return a.asI64() < b.asI64();
 }
 
-pub fn equals(a: Value, b: Value) bool {
-    if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
-    return switch (a) {
-        inline else => |x, tag| x == @field(b, @tagName(tag)),
+pub fn approxEq(x: f64, y: f64) bool {
+    if (std.math.isNan(x) or std.math.isNan(y)) return false;
+    if (x == y) return true;
+    const diff = @abs(x - y);
+    const scale = @max(@abs(x), @abs(y));
+    return diff <= 1e-4 * @max(scale, 1.0);
+}
+
+pub fn matches(t: Type, raw: []const u8, needle: Value) bool {
+    if (t.kind == .string) return matchesString(raw, needle.bytes[0..needle.ty.size()]);
+    return eql(fromBytes(t, raw), needle);
+}
+
+fn matchesString(hay: []const u8, needle: []const u8) bool {
+    if (needle.len == 0) return false;
+    return std.mem.indexOf(u8, hay, needle) != null;
+}
+
+pub fn format(v: Value, buf: []u8) []const u8 {
+    return switch (v.ty.kind) {
+        .float => std.fmt.bufPrint(buf, "{d:.4}", .{v.asF64()}) catch "?",
+        .double => std.fmt.bufPrint(buf, "{d:.6}", .{v.asF64()}) catch "?",
+        .string => buf[0..0],
+        else => if (v.ty.signed)
+            (std.fmt.bufPrint(buf, "{d}", .{v.asI64()}) catch "?")
+        else
+            (std.fmt.bufPrint(buf, "{d}", .{v.asU64()}) catch "?"),
     };
 }
 
-pub fn matches(t: Type, bytes: []const u8, needle: Value) bool {
-    const got = fromBytes(t, bytes);
-    if (t.isFloat()) {
-        const a = got.asF64();
-        const b = needle.asF64();
-        const diff = @abs(a - b);
-        const scale = @max(@abs(a), @abs(b));
-        return diff <= 1e-4 * @max(scale, 1.0);
-    }
-    return switch (t) {
-        .u8 => got.u8 == needle.u8,
-        .i8 => got.i8 == needle.i8,
-        .u16 => got.u16 == needle.u16,
-        .i16 => got.i16 == needle.i16,
-        .u32 => got.u32 == needle.u32,
-        .i32 => got.i32 == needle.i32,
-        .u64 => got.u64 == needle.u64,
-        .i64 => got.i64 == needle.i64,
-        else => unreachable,
-    };
+test "parse dword" {
+    const v = try parse(.dword, "1234");
+    try std.testing.expectEqual(@as(u64, 1234), v.asU64());
+}
+
+test "signed byte" {
+    const t = Type{ .kind = .byte, .signed = true };
+    const v = try parse(t, "-5");
+    try std.testing.expectEqual(@as(i64, -5), v.asI64());
+}
+
+test "float roundtrip" {
+    const v = try parse(.float, "3.5");
+    try std.testing.expect(approxEq(v.asF64(), 3.5));
 }
