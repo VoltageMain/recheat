@@ -47,13 +47,13 @@ pub const Filter = union(enum) {
 
 pub fn parseOp(name: []const u8) ?Op {
     const names = [_][]const u8{
-        "exact",         "not_equal",     "bigger",           "smaller",
-        "between",       "bigger_or_equal", "smaller_or_equal", "changed",
-        "unchanged",     "increased",     "decreased",        "value_bigger_than_prev",
-        "value_smaller_than_prev", "rounded_bigger", "rounded_smaller",
+        "exact",                   "not_equal",       "bigger",           "smaller",
+        "between",                 "bigger_or_equal", "smaller_or_equal", "changed",
+        "unchanged",               "increased",       "decreased",        "value_bigger_than_prev",
+        "value_smaller_than_prev", "rounded_bigger",  "rounded_smaller",
     };
     for (names, 0..) |n, idx| {
-        if (std.mem.eql(u8, name, n)) return @enumFromInt(idx);
+        if (std.mem.eql(u8, name, n)) return @fromBackingInt(@intCast(idx));
     }
     return null;
 }

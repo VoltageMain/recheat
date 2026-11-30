@@ -7,6 +7,7 @@ const target = @import("target.zig");
 const scanner = @import("scanner.zig");
 const addresslist = @import("addresslist.zig");
 const processlist = @import("processlist.zig");
+const cli = @import("cli.zig");
 
 const Field = enum { type, value, op, cmp };
 const View = enum { process, scan };
@@ -14,12 +15,12 @@ const View = enum { process, scan };
 const types = [_]value.Type{ value.Type.byte_, .word, .dword, .qword, .float, .double, .string };
 const type_names = [_][]const u8{ "byte", "word", "dword", "qword", "float", "double", "string" };
 const ops = [_]filter.Op{
-    .exact,         .bigger,         .smaller,  .between,
-    .bigger_or_equal, .smaller_or_equal,
-    .changed,  .unchanged,      .increased, .decreased,
+    .exact,           .bigger,           .smaller, .between,
+    .bigger_or_equal, .smaller_or_equal, .changed, .unchanged,
+    .increased,       .decreased,
 };
 const op_names = [_][]const u8{
-    "exact", "bigger", "smaller", "between", ">=",
+    "exact", "bigger",  "smaller",   "between",   ">=",
     "<=",    "changed", "unchanged", "increased", "decreased",
 };
 
@@ -134,9 +135,9 @@ fn drawTop(s: *term.Screen, app: *App, width: u16) void {
     s.fg(.bright_white);
     s.bold(true);
     var row_buf: [160]u8 = undefined;
-    var line: []const u8 = "recheat 0.2.0";
+    var line: []const u8 = "recheat " ++ cli.version;
     if (app.proc) |p| {
-        line = std.fmt.bufPrint(&row_buf, "recheat 0.2.0   pid {d}   type {s}", .{ p.pid, type_names[typeIndex(app.ty)] }) catch line;
+        line = std.fmt.bufPrint(&row_buf, "recheat " ++ cli.version ++ "   pid {d}   type {s}", .{ p.pid, type_names[typeIndex(app.ty)] }) catch line;
     }
     s.at(0, 0, line);
     var i: u16 = @intCast(line.len);
@@ -282,7 +283,6 @@ fn drawList(s: *term.Screen, app: *App, col: u16, row: u16, w: u16, h: u16) void
     }
 }
 
-
 fn drawStatus(s: *term.Screen, app: *App, row: u16, width: u16) void {
     s.bg(.bg_selected);
     s.fg(.bright_white);
@@ -355,7 +355,7 @@ fn act(app: *App) bool {
             if (app.op_index + 1 < ops.len) app.op_index += 1 else app.op_index = 0;
         },
         .value => {},
-        .cmp => {}
+        .cmp => {},
     }
     return true;
 }

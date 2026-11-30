@@ -1,7 +1,7 @@
 const std = @import("std");
 const out = @import("out.zig");
 
-pub const version = "0.3.0";
+pub const version = @import("version.zig").string;
 
 pub const Mode = enum { tui, cli };
 

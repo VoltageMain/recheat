@@ -155,10 +155,6 @@ pub fn fromBytes(t: Type, src: []const u8) Value {
     return v;
 }
 
-
-
-
-
 pub fn eql(a: Value, b: Value) bool {
     const n = a.ty.size();
     if (n == 0 or n != b.ty.size()) return false;
